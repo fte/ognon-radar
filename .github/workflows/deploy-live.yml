@@ -139,6 +139,8 @@ jobs:
               python3 -m venv .venv
               .venv/bin/pip install --upgrade pip
               .venv/bin/pip install -r requirements.txt
+              .venv/bin/python -m playwright install chromium
+              .venv/bin/python -m playwright screenshot --browser chromium about:blank .venv/browser-check.png
               sudo -n systemctl daemon-reload
               sudo -n systemctl restart ognon-radar-api.service
               ready=0
