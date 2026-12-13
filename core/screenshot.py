@@ -173,12 +173,5 @@ def take_screenshot(url: str, output_path: Path, timeout_ms: int = 15000) -> boo
             finally:
                 await browser.close()
 
-    try:
-        return asyncio.run(run())
-    except Exception as exc:
-        # _take swallows navigation errors (returns False); anything raising
-        # here is a launch/cleanup failure.  Re-raise with the underlying
-        # message so the job error shows the real cause (e.g. missing system
-        # library, unreachable proxy) instead of a bare "Screenshot failed".
-        logger.warning(f"Screenshot failed for {url}: {exc}")
-        raise RuntimeError(f"Screenshot failed for {url}: {exc}") from exc
+    # The job worker logs the original traceback with the job ID.
+    return asyncio.run(run())
