@@ -26,6 +26,14 @@ from core.webhook_manager import webhook_manager
 logger = logging.getLogger(__name__)
 
 
+def _public_error(job_type: str, message: str) -> str:
+    if job_type not in ("capture", "screenshot"):
+        return message
+    if message.startswith("Target unreachable via Tor"):
+        return "Target unreachable via Tor."
+    return "Screenshot failed." if job_type == "screenshot" else "Site capture failed."
+
+
 class JobStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -333,9 +341,8 @@ class JobManager(SqliteMixin):
         request_data = job["request"]
         start_time = time.time()
 
-        tor_client.renew_circuit()
-
         try:
+            tor_client.renew_circuit()
             job_type = request_data.get("_job_type")
             if job_type == "capture":
                 result_payload = self._run_capture(job_id, request_data)
@@ -362,11 +369,12 @@ class JobManager(SqliteMixin):
             )
 
         except Exception as e:
-            logger.error(f"Job {job_id} failed: {e}", exc_info=True)
+            logger.exception("Job %s failed", job_id)
+            public_error = _public_error(job["type"], str(e))
             completed_at = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 "UPDATE jobs SET status = ?, error = ?, completed_at = ? WHERE id = ?",
-                (JobStatus.FAILED, str(e), completed_at, job_id),
+                (JobStatus.FAILED, public_error, completed_at, job_id),
             )
             conn.commit()
 
@@ -376,7 +384,7 @@ class JobManager(SqliteMixin):
                 client_id=job["client_id"],
                 status=JobStatus.FAILED,
                 job_data=job_dict or {},
-                error=str(e),
+                error=public_error,
             )
 
     def _run_search(self, job_id: str, request_data: dict, start_time: float) -> dict:
@@ -509,6 +517,9 @@ class JobManager(SqliteMixin):
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         """Convert a SQLite Row to a clean dict, parsing JSON fields."""
         d = dict(row)
+        # Older jobs may contain raw exception text in SQLite.
+        if d.get("error"):
+            d["error"] = _public_error(d["type"], d["error"])
         if d.get("request"):
             d["request"] = json.loads(d["request"])
         if d.get("result"):

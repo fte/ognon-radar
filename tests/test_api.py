@@ -259,7 +259,7 @@ class TestJobs:
         assert data["id"] == "failed-422"
         assert data["status"] == "failed"
         assert data["type"] == "screenshot"
-        assert "unreachable via Tor" in data["error"]
+        assert data["error"] == "Target unreachable via Tor."
 
     def test_get_completed_job_returns_200(self, client):
         self._insert_terminal_job(
@@ -531,3 +531,28 @@ class TestJobExport:
     def test_unknown_job_404(self, client):
         resp = client.get("/api/v1/jobs/does_not_exist/export")
         assert resp.status_code == 404
+
+
+def test_screenshot_error_stays_in_logs(tmp_path, caplog):
+    from unittest.mock import patch
+    from core.job_manager import JobManager, tor_client, webhook_manager
+
+    manager = JobManager(db_path=str(tmp_path / "jobs.db"))
+    manager._init_db()
+    secret = "BrowserType.launch: /home/alice/.cache/ms-playwright"
+    with patch.object(manager, "_submit_to_pool"):
+        job_id = manager.submit_screenshot_job({"start_url": "http://example.onion/"})
+    with patch.object(tor_client, "renew_circuit"), \
+         patch.object(manager, "_run_screenshot", side_effect=RuntimeError(secret)), \
+         patch.object(webhook_manager, "send_webhook") as send:
+        manager._execute_job(job_id)
+
+    assert secret in caplog.text and job_id in caplog.text
+    assert send.call_args.kwargs["error"] == "Screenshot failed."
+    assert secret not in str(send.call_args)
+    conn = manager._get_conn()
+    assert conn.execute("SELECT error FROM jobs").fetchone()[0] == "Screenshot failed."
+    conn.execute("UPDATE jobs SET error = ?", (secret,))
+    conn.commit()
+    assert manager.get_job(job_id)["error"] == "Screenshot failed."
+    assert manager.list_jobs()[0][0]["error"] == "Screenshot failed."
