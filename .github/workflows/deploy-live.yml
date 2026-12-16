@@ -1,4 +1,5 @@
-name: Deploy Live VPS
+name: 🚀 Deploy Live VPS
+run-name: 🚀 Deploy Live VPS — ${{ github.event.head_commit.message || github.ref_name }}
 
 on:
   push:
