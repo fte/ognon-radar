@@ -522,11 +522,11 @@ class OnionCrawler:
           * budget expiry: queued (not-yet-started) probes are cancelled and
             in-flight ones abandoned (pool.shutdown(wait=False) — the worker
             threads finish on their own in the background). Every entry without
-            a verdict is returned as unprobed so the caller can surface it
-            unfiltered rather than silently empty the SERP when Tor is slow.
+            a verdict is returned as unprobed so the caller can still
+            verify its content when Tor is slow.
           * early stop (``needed`` reachable found): queued probes are
             cancelled, nothing else is scheduled, and nothing is returned
-            as unprobed — the caller already has enough results to fill its cap.
+            as unprobed — later entries remain available as fallback candidates.
 
         "skipped" must only ever count probes that actually ran and came back
         unreachable — cancelled, abandoned, or never-scheduled entries are
@@ -654,29 +654,18 @@ class OnionCrawler:
         """
         crawled_urls: Set[str] = set()
         results: List[dict] = []
-        # URLs already present in `results` — one row per URL, ever. A SERP can
-        # list the same target repeatedly (and the BFS then follows it too);
-        # without this set the same page surfaces as duplicate rows.
-        surfaced_urls: Set[str] = set()
-        # url -> (term_count, paragraphs) for pages already matched during the
-        # BFS — lets the SERP-enrichment pass reuse them without a second
-        # Tor fetch when a SERP entry points at an already-crawled page. The
-        # enrichment pass writes back into it, so repeated targets are only
-        # ever fetched once for paragraphs.
-        match_cache: Dict[str, Tuple[int, List[str]]] = {}
-        # URLs crawled during the BFS that do NOT contain the term. The
-        # enrichment pass must not re-fetch them through Tor: the outcome is
-        # already known (no match → no paragraphs).
-        no_match_urls: Set[str] = set()
-
-        queue: deque = deque([(start_url, 0)])
+        attempted: Set[str] = set()
+        # A search engine supplies candidates only. Verify even at depth zero,
+        # but never expand a target beyond the requested traversal depth.
+        queue: deque = deque([(start_url, 0, False)])
 
         while queue and len(crawled_urls) < max_pages and len(results) < max_results:
-            current_url, depth = queue.popleft()
+            current_url, depth, candidate = queue.popleft()
 
-            if current_url in crawled_urls or depth > max_depth:
+            if current_url in attempted or (depth > max_depth and not candidate):
                 continue
 
+            attempted.add(current_url)
             scraped = self.scrape_page(current_url, timeout)
 
             if scraped:
@@ -687,30 +676,16 @@ class OnionCrawler:
                 serp_parser = _SERP_PARSERS.get(netloc)
 
                 if serp_parser:
-                    # On a search engine page: extract SERP entries directly
-                    ts = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-                    entries = serp_parser(soup)
-
-                    # How many more results this page must contribute. Probing
-                    # stops as soon as enough reachable entries are found, so
-                    # slow/unneeded entries are never probed at all.
-                    needed = max_results - len(results)
-                    if needed <= 0:
-                        break
-                    # Dedupe BEFORE probing: the same target can appear many
-                    # times in one SERP (or already be a result row from an
-                    # earlier page). Probing or surfacing it twice would burn
-                    # Tor fetches and create duplicate rows.
-                    unique_entries: List[Dict[str, str]] = []
-                    seen_here: Set[str] = set()
-                    for entry in entries:
+                    if depth > max_depth:
+                        continue
+                    entries = []
+                    seen_here = set()
+                    for entry in serp_parser(soup):
                         url = entry['url']
-                        if url in surfaced_urls or url in seen_here:
-                            continue
-                        seen_here.add(url)
-                        unique_entries.append(entry)
-                    entries = unique_entries
-
+                        if url not in attempted and url not in seen_here:
+                            seen_here.add(url)
+                            entries.append(entry)
+                    needed = max_results - len(results)
                     verdicts, unprobed_idx = self._probe_serp_reachability(entries, needed)
                     probed = len(verdicts)
                     skipped = sum(1 for up in verdicts.values() if not up)
@@ -718,137 +693,38 @@ class OnionCrawler:
                     if skipped or unprobed_idx:
                         logger.info(
                             f"SERP: skipped {skipped}/{probed} probed-unreachable, "
-                            f"{len(unprobed_idx)} unprobed (surfaced unfiltered) "
+                            f"{len(unprobed_idx)} unprobed (pending content check) "
                             f"from {current_url}"
                         )
 
-                    # Surface order: probed-and-reachable first (SERP order),
-                    # then unprobed ones. Unprobed entries are kept (not
-                    # dropped): an expired budget says nothing about them, and
-                    # dropping would silently empty results when Tor is slow.
-                    surfaced = [
-                        entries[idx] for idx in sorted(verdicts) if verdicts[idx]
-                    ]
-                    surfaced += [entries[idx] for idx in unprobed_idx]
-
-                    for entry in surfaced:
-                        surfaced_urls.add(entry['url'])
-                        results.append({
-                            'url': entry['url'],
-                            'title': entry['title'],
-                            'snippet': entry['snippet'],
-                            'timestamp': ts,
-                            'seed': start_url,
-                            'depth': depth + 1,
-                            'term_count': 1,
-                            'paragraphs': None,  # SERP entries: page not crawled
-                        })
-                        if len(results) >= max_results:
-                            break
-                    logger.info(f"SERP: extracted {len(results)} results from {current_url}")
+                    # Prioritize reachable targets. Keep later candidates in
+                    # reserve if the first pages fail the literal text check.
+                    indices = sorted(i for i, up in verdicts.items() if up)
+                    indices.extend(i for i in range(len(entries)) if i not in verdicts)
+                    for i in indices[:max_pages]:
+                        queue.append((entries[i]['url'], depth + 1, True))
                 else:
-                    # Normal page: search for term in text
                     count, snippet = search_term_in_text(text, search_term)
-                    if not count:
-                        no_match_urls.add(current_url)
-                        if current_url in surfaced_urls:
-                            # A SERP row whose target was just crawled and does
-                            # NOT contain the term: the engine may have matched
-                            # any token of a multi-part term (e.g.
-                            # "HC-773-MC"). Downgrade the optimistic
-                            # term_count=1 the row was surfaced with, so the
-                            # client never shows a fake hit. Rows are kept but
-                            # sorted after verified ones (below).
-                            for row in results:
-                                if row['url'] == current_url:
-                                    row['term_count'] = 0
                     if count:
-                        paragraphs = extract_matching_paragraphs(soup, search_term)
-                        match_cache[current_url] = (count, paragraphs)
-                        if current_url in surfaced_urls:
-                            # Already a result row (e.g. surfaced from a SERP):
-                            # refresh the cache only — the enrichment pass will
-                            # attach these paragraphs to the existing row.
-                            # Never a duplicate row, never a refetch later.
-                            logger.info(
-                                f"Already surfaced {current_url} — "
-                                f"match cache refreshed ({count} times)"
-                            )
-                        else:
-                            surfaced_urls.add(current_url)
-                            results.append({
-                                'url': current_url,
-                                'title': title,
-                                'snippet': snippet,
-                                'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                                'seed': start_url,
-                                'depth': depth,
-                                'term_count': count,
-                                'paragraphs': paragraphs,
-                            })
-                            logger.info(f"Found '{search_term}' in {current_url} ({count} times, {len(paragraphs)} paragraphs)")
-
-                if depth < max_depth:
-                    links = extract_onion_links(current_url, soup)
-                    for link in links:
-                        if link not in crawled_urls:
-                            queue.append((link, depth + 1))
+                        results.append({
+                            'url': current_url,
+                            'title': title,
+                            'snippet': snippet,
+                            'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                            'seed': start_url,
+                            'depth': depth,
+                            'term_count': count,
+                            'paragraphs': extract_matching_paragraphs(soup, search_term),
+                        })
+                    if depth < max_depth:
+                        for link in extract_onion_links(current_url, soup):
+                            if link not in attempted:
+                                queue.append((link, depth + 1, False))
 
                 logger.info(f"Crawled: {len(crawled_urls)} pages | Found: {len(results)} results")
                 if progress_cb:
                     progress_cb(len(crawled_urls), len(results))
                 time.sleep(settings.crawl_delay)
 
-        # Enrich SERP-derived results (paragraphs=None): the SERP page only
-        # proves the entry exists — the paragraph text lives on the target
-        # page. Each target is fetched at most once through Tor: cache hits
-        # (BFS match or an earlier enrichment of the same URL) are reused, and
-        # fresh fetches are written back into match_cache so a URL listed
-        # twice never costs a second fetch.
-        for result in results:
-            if result.get('paragraphs') is not None:
-                continue
-            if result['url'] in no_match_urls:
-                continue  # crawled during BFS: no term match, nothing to add
-            cached = match_cache.get(result['url'])
-            if cached is not None:
-                result['term_count'], result['paragraphs'] = cached
-                continue
-            scraped = self.scrape_page(result['url'], timeout)
-            if not scraped:
-                continue
-            _, text, soup = scraped
-            count, _ = search_term_in_text(text, search_term)
-            if count:
-                paragraphs = extract_matching_paragraphs(soup, search_term)
-                match_cache[result['url']] = (count, paragraphs)
-                result['term_count'] = count
-                result['paragraphs'] = paragraphs
-            else:
-                # Fresh fetch of a SERP target that does not contain the
-                # term: same verdict as the BFS pass. Keep the row (a failed
-                # or absent fetch proves nothing) but zero its count; it will
-                # be sorted after verified rows.
-                result['term_count'] = 0
-            time.sleep(settings.crawl_delay)
-
-        # Relevance order (each tier keeps original SERP/BFS order):
-        #   0 — VERIFIED with visible context: paragraphs extracted.
-        #   1 — VERIFIED count without paragraphs, or unverifiable
-        #       (a failed fetch keeps the SERP claim: it may still be a
-        #       real hit that Tor simply could not confirm this run).
-        #   2 — DEBUNKED: the target was fetched and does not contain the
-        #       term (token match by the engine). Demoted, never dropped:
-        #       dropped rows would empty the results on a SERP-heavy seed.
-        def _rank(r: dict) -> int:
-            count = r.get('term_count') or 0
-            has_context = bool(r.get('paragraphs'))
-            if count > 0 and has_context:
-                return 0
-            if count > 0:
-                return 1
-            return 2
-
-        results.sort(key=_rank)
-
+        results.sort(key=lambda row: not row['paragraphs'])
         return results, len(crawled_urls)

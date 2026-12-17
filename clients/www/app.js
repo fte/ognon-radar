@@ -771,8 +771,11 @@ function renderResults(result, term = "", jobId = null) {
   }
 
   // Search job
-  const items = result?.results || [];
-  const total = result?.total ?? items.length;
+  // Older jobs retained rejected search-engine suggestions with a zero count.
+  const rows = result?.results || [];
+  const items = rows.filter(item => item.term_count !== 0);
+  const rejected = rows.length - items.length;
+  const total = (result?.total ?? rows.length) - rejected;
   const pages = result?.crawled_pages ?? 0;
   const duration = result?.duration_seconds ? `${result.duration_seconds.toFixed(1)} s` : "-";
 
@@ -788,7 +791,10 @@ function renderResults(result, term = "", jobId = null) {
   results.replaceChildren(...items.map(item => renderResult(item, thumbMap, term)));
 
   if (items.length === 0) {
-    summary.textContent = "Job termine, aucun resultat trouve.";
+    summary.textContent = term
+      ? `Aucune occurrence confirmée pour « ${term} ».`
+      : "Recherche terminée, aucun résultat trouvé.";
+    if (rejected) summary.textContent += ` Liens sans occurrence écartés : ${rejected}.`;
     return;
   }
 
@@ -1201,26 +1207,28 @@ function torHref(url) {
   }
 
   if (jobId) {
-    window.addEventListener("load", () => {
-      (async () => {
-        try {
-          const share = await fetchShareableJob(jobId);
-          document.getElementById("job-id").textContent = share.name;
-          document.getElementById("job-id").title = share.name;
-          document.getElementById("job-status").textContent = statusLabel(share.status);
-          document.getElementById("job-started").textContent = formatDate(share.started_at);
-          document.getElementById("job-completed").textContent = formatDate(share.completed_at);
-          if (share.status === "completed" && share.results) {
-            setStatus(statusLabel(share.status), "done");
-            renderResults(share.results, share.term, share.name);
-          } else {
-            setStatus(statusLabel(share.status), share.status === "failed" ? "failed" : "running");
-          }
-        } catch (e) {
-          setStatus(`Job introuvable : ${e.message}`, "failed");
+    summary.textContent = "Chargement de la recherche partagée…";
+    (async () => {
+      try {
+        const share = await fetchShareableJob(jobId);
+        document.getElementById("job-id").textContent = share.name;
+        document.getElementById("job-id").title = share.name;
+        document.getElementById("job-status").textContent = statusLabel(share.status);
+        document.getElementById("job-started").textContent = formatDate(share.started_at);
+        document.getElementById("job-completed").textContent = formatDate(share.completed_at);
+        if (share.status === "completed" && share.results) {
+          setStatus(statusLabel(share.status), "done");
+          document.querySelector("#term").value = share.term || "";
+          renderResults(share.results, share.term, share.name);
+          summary.closest(".result-panel").scrollIntoView({ block: "start" });
+        } else {
+          setStatus(statusLabel(share.status), share.status === "failed" ? "failed" : "running");
         }
-      })();
-    });
+      } catch (e) {
+        summary.textContent = `Impossible de charger la recherche partagée (${e.message}).`;
+        setStatus(summary.textContent, "failed");
+      }
+    })();
   }
 })();
 
@@ -1228,7 +1236,7 @@ function torHref(url) {
    credential), puis repli authentifie GET /jobs/{id} (meme contrat). */
 async function fetchShareableJob(jobIdParam) {
   const enc = encodeURIComponent(jobIdParam);
-  let r = await fetch(`${API_BASE_URL}/api/v1/jobs/${enc}/permalink`);
+  let r = await fetch(`${API_BASE_URL}/api/v1/jobs/${enc}/permalink?limit=100`);
   if (r.ok) {
     const p = await r.json();
     const summary = p.summary || {};
@@ -1238,9 +1246,9 @@ async function fetchShareableJob(jobIdParam) {
       started_at: p.started_at || p.created_at,
       completed_at: p.completed_at,
       term: p.term,
-      results: (p.results || []).length
+      results: p.status === "completed"
         ? {
-            results: p.results,
+            results: p.results || [],
             total: summary.total,
             crawled_pages: summary.crawled_pages,
             duration_seconds: summary.duration_seconds,
