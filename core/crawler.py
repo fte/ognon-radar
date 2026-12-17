@@ -659,7 +659,11 @@ class OnionCrawler:
         # but never expand a target beyond the requested traversal depth.
         queue: deque = deque([(start_url, 0, False)])
 
-        while queue and len(crawled_urls) < max_pages and len(results) < max_results:
+        # Reserve one target slot when the seed SERP alone would exhaust
+        # the budget. Keep counting the seed in progress and page totals.
+        seed_is_serp = urlparse(start_url).netloc.lower() in _SERP_PARSERS
+        page_limit = 2 if seed_is_serp and max_pages == 1 else max_pages
+        while queue and len(crawled_urls) < page_limit and len(results) < max_results:
             current_url, depth, candidate = queue.popleft()
 
             if current_url in attempted or (depth > max_depth and not candidate):
@@ -676,7 +680,9 @@ class OnionCrawler:
                 serp_parser = _SERP_PARSERS.get(netloc)
 
                 if serp_parser:
-                    if depth > max_depth:
+                    if depth > max_depth or len(crawled_urls) >= page_limit:
+                        if progress_cb:
+                            progress_cb(len(crawled_urls), len(results))
                         continue
                     entries = []
                     seen_here = set()
@@ -685,7 +691,7 @@ class OnionCrawler:
                         if url not in attempted and url not in seen_here:
                             seen_here.add(url)
                             entries.append(entry)
-                    needed = max_results - len(results)
+                    needed = min(max_results - len(results), page_limit - len(crawled_urls))
                     verdicts, unprobed_idx = self._probe_serp_reachability(entries, needed)
                     probed = len(verdicts)
                     skipped = sum(1 for up in verdicts.values() if not up)

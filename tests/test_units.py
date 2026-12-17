@@ -676,6 +676,18 @@ class TestSERPReachabilityFilter:
         )
         return results
 
+    def test_one_page_budget_verifies_only_first_serp_target(self, _patch_config):
+        crawler, tor = self._make_crawler_on_ddg({
+            _VALID_ONION_A: True,
+            _VALID_ONION_B: True,
+        })
+        results, pages = crawler.crawl_and_search(
+            start_url=f"http://{_DDG_HOST}", search_term="Site",
+            max_depth=1, max_pages=1, max_results=10, timeout=10,
+        )
+        assert [row["url"] for row in results] == [_VALID_ONION_A]
+        assert pages == tor.get_with_retries.call_count == 2  # SERP + one target
+
     def test_both_reachable_both_returned(self, _patch_config):
         crawler, _ = self._make_crawler_on_ddg({
             _VALID_ONION_A: True,
