@@ -237,6 +237,23 @@ class TestOnionCrawler:
         soup2 = BeautifulSoup("<p>UPPERCASE Needle Here</p>", "lxml")
         assert extract_matching_paragraphs(soup2, "needle") == ["UPPERCASE Needle Here"]
 
+    def test_tordex_ads_do_not_consume_result_slots(self, _patch_config):
+        crawler, tor = self._make_crawler()
+        ad, hit = (f"http://{letter * 56}.onion/" for letter in "ab")
+        tor.check_reachable.return_value = True
+        tor.get_with_retries.side_effect = [
+            self._make_response(f'<a href="{ad}">SafeBrands</a><a href="{hit}">Other</a>'),
+            self._make_response("<p>Sponsored listing</p>"),
+            self._make_response("<p>Contact SafeBrands</p>"),
+        ]
+        results, pages = crawler.crawl_and_search(
+            start_url="http://tordexpmg4xy32rfp4ovnz7zq5ujoejwq2u26uxxtkscgo5u3losmeid.onion/search?q=safebrands",
+            search_term="safebrands", max_depth=0, max_pages=3, max_results=1, timeout=10,
+        )
+        assert pages == 3
+        assert [row["url"] for row in results] == [hit]
+        assert results[0]["snippet"] == "Contact SafeBrands"
+
     def test_serp_results_get_paragraphs_from_target(self, _patch_config):
         """SERP-derived entries are enriched with paragraphs from the target page."""
         crawler, tor = self._make_crawler()
@@ -268,9 +285,6 @@ class TestOnionCrawler:
             timeout=10,
         )
 
-        # One row per URL: the SERP entry and the BFS match on the same target
-        # are merged — the BFS match refreshes the paragraph cache instead of
-        # adding a duplicate row.
         assert len(results) == 1
         assert results[0]["url"] == target
         assert results[0]["paragraphs"] == ["the secret keyword lives on this target page"]
@@ -326,13 +340,7 @@ class TestOnionCrawler:
     def _no_term_page(self, title: str, text: str) -> str:
         return f"<html><head><title>{title}</title></head><body>{text}</body></html>"
 
-    def test_serp_row_downgraded_when_bfs_target_lacks_term(self, _patch_config):
-        """SERP entry whose BFS-crawled target lacks the term shows 0 occurrences.
-
-        The engine may surface a page without the exact term (tokenized
-        matching); keeping term_count=1 would display a fake "Occurrences: 1"
-        with no paragraph highlighting.
-        """
+    def test_exclude_nonmatching_target(self, _patch_config):
         crawler, tor = self._make_crawler()
         target = f"http://{'d' * 56}.onion/page"
         # Call 1 = the SERP page; call 2 = the target, crawled by the BFS,
@@ -351,21 +359,12 @@ class TestOnionCrawler:
             timeout=10,
         )
 
-        assert len(results) == 1
-        assert results[0]["url"] == target
-        # Downgraded: the crawler PROVED the page does not contain the term.
-        assert results[0]["term_count"] == 0
-        assert results[0]["paragraphs"] is None
+        assert results == []
         # SERP page + BFS crawl of the target; the enrichment pass skips the
         # already-crawled target (no third fetch).
         assert tor.get_with_retries.call_count == 2
 
-    def test_serp_row_downgraded_when_enrichment_lacks_term(self, _patch_config):
-        """SERP entry whose enrichment fetch shows no occurrence is downgraded.
-
-        With max_depth=0 the target is never crawled by the BFS, so the row is
-        only verified by the enrichment pass.
-        """
+    def test_verify_target_at_depth_zero(self, _patch_config):
         crawler, tor = self._make_crawler()
         target = f"http://{'e' * 56}.onion/page"
         tor.get_with_retries.side_effect = [
@@ -382,18 +381,10 @@ class TestOnionCrawler:
             timeout=10,
         )
 
-        assert len(results) == 1
-        assert results[0]["term_count"] == 0
-        assert results[0]["paragraphs"] is None
+        assert results == []
         assert tor.get_with_retries.call_count == 2
 
-    def test_verified_matches_rank_before_unverified(self, _patch_config):
-        """A page proven to contain the term outranks a token-matched SERP row.
-
-        The engine lists [unverified target, verified target]; the final order
-        puts the verified one first while pages that merely match a token of
-        the term (term_count=0) are demoted after.
-        """
+    def test_only_verified_matches(self, _patch_config):
         crawler, tor = self._make_crawler()
         unverified = f"http://{'g' * 56}.onion/a"
         verified = f"http://{'h' * 56}.onion/b"
@@ -421,23 +412,16 @@ class TestOnionCrawler:
             search_term="secret keyword",
             max_depth=1,
             max_pages=5,
-            max_results=5,
+            max_results=1,
             timeout=10,
         )
 
-        assert [r["url"] for r in results] == [verified, unverified]
+        assert [r["url"] for r in results] == [verified]
         verified_row = results[0]
         assert verified_row["term_count"] > 0
         assert verified_row["paragraphs"] == ["the secret keyword truly lives here"]
-        assert results[1]["term_count"] == 0
 
-    def test_unverifiable_row_below_verified_with_paragraphs(self, _patch_config):
-        """A failed-fetch row (term_count=1, paragraphs=None) does NOT outrank
-
-        a row whose page could be verified (paragraphs extracted). Live case:
-        a SERP entry on a slow Tor circuit keeps its SERP claim of 1 hit; its
-        unverifiable status must not push it above proven matches.
-        """
+    def test_exclude_failed_fetch_among_matches(self, _patch_config):
         crawler, tor = self._make_crawler()
         unverifiable = f"http://{'i' * 56}.onion/v"
         verified = f"http://{'j' * 56}.onion/v"
@@ -470,22 +454,14 @@ class TestOnionCrawler:
             search_term="secret keyword",
             max_depth=0,
             max_pages=5,
-            max_results=5,
+            max_results=1,
             timeout=10,
         )
 
-        assert [r["url"] for r in results] == [verified, unverifiable]
+        assert [r["url"] for r in results] == [verified]
         assert results[0]["paragraphs"] == ["the secret keyword truly lives here"]
-        assert results[1]["term_count"] == 1  # kept as surfaced: unverifiable
-        assert results[1]["paragraphs"] is None
 
-    def test_unreachable_serp_target_is_kept(self, _patch_config):
-        """A target whose verification fetch FAILS is kept as surfaced.
-
-        A failed Tor fetch proves nothing; demoting it would misleadingly
-        group it with token-matched pages (same policy as the reachability
-        probing: an expired budget says nothing about the target).
-        """
+    def test_exclude_unreachable_target(self, _patch_config):
         crawler, tor = self._make_crawler()
         target = f"http://{'f' * 56}.onion/page"
         tor.get_with_retries.side_effect = [
@@ -502,10 +478,7 @@ class TestOnionCrawler:
             timeout=10,
         )
 
-        assert len(results) == 1
-        assert results[0]["url"] == target
-        assert results[0]["term_count"] == 1  # untouched: unverifiable, not debunked
-        assert results[0]["paragraphs"] is None
+        assert results == []
 
 
 # ── search_term_in_text (snippet citation) ────────────────────────────
@@ -695,13 +668,25 @@ class TestSERPReachabilityFilter:
     def _run(self, crawler):
         results, _ = crawler.crawl_and_search(
             start_url=f"http://{_DDG_HOST}",
-            search_term="anything",
+            search_term="Site",
             max_depth=1,
             max_pages=5,
             max_results=10,
             timeout=10,
         )
         return results
+
+    def test_one_page_budget_verifies_only_first_serp_target(self, _patch_config):
+        crawler, tor = self._make_crawler_on_ddg({
+            _VALID_ONION_A: True,
+            _VALID_ONION_B: True,
+        })
+        results, pages = crawler.crawl_and_search(
+            start_url=f"http://{_DDG_HOST}", search_term="Site",
+            max_depth=1, max_pages=1, max_results=10, timeout=10,
+        )
+        assert [row["url"] for row in results] == [_VALID_ONION_A]
+        assert pages == tor.get_with_retries.call_count == 2  # SERP + one target
 
     def test_both_reachable_both_returned(self, _patch_config):
         crawler, _ = self._make_crawler_on_ddg({
@@ -752,7 +737,7 @@ class TestSERPProbeBudget:
     def _run(self, crawler):
         results, _ = crawler.crawl_and_search(
             start_url=f"http://{_DDG_HOST}",
-            search_term="anything",
+            search_term="Site",
             max_depth=1,
             max_pages=5,
             max_results=10,
@@ -820,7 +805,7 @@ class TestSERPProbeBudget:
 
         results, _ = crawler.crawl_and_search(
             start_url=f"http://{_DDG_HOST}",
-            search_term="anything",
+            search_term="Site",
             max_depth=1,
             max_pages=5,
             max_results=1,
