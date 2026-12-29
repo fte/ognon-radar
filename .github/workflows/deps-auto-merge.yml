@@ -32,8 +32,8 @@ name: Dependencies — auto-merge
 
 on:
   schedule:
-    # The day after each Dependabot run (1st and 15th), 09:00 UTC.
-    - cron: "0 9 2,16 * *"
+    # The day after each Dependabot run (1st), 09:00 UTC.
+    - cron: "0 9 2 * *"
   workflow_dispatch:
 
 permissions:
@@ -325,8 +325,8 @@ jobs:
             pr_num=$(gh pr create \
               --base main \
               --head "$BRANCH" \
-              --title "chore(deps): biweekly dependency update train" \
-              --body "Automated biweekly promotion of the deps branch: all Dependabot updates merged and the test suite passed on the deps head." \
+              --title "chore(deps): monthly dependency update train" \
+              --body "Automated monthly promotion of the deps branch: all Dependabot updates merged and the test suite passed on the deps head." \
               --repo "$GITHUB_REPOSITORY" | grep -oE '[0-9]+$' | tail -1)
             echo "Created PR #$pr_num (deps -> main)."
           fi

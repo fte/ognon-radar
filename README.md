@@ -278,15 +278,14 @@ docker-compose run --rm api python -m pytest tests/test_capture.py -v
 
 ## 🔄 Automated Dependency Updates
 
-Dependencies update automatically on a **biweekly** train (1st and 15th of each
+Dependencies update automatically on a **monthly** schedule (1st of each
 month, 03:00 UTC):
 
 1. **Dependabot** (`.github/dependabot.yml`) checks pip, Docker, and GitHub
    Actions dependencies and opens consolidated PRs — one per ecosystem —
    against the dedicated **`deps`** branch (created automatically from `main`
    if it does not exist).
-2. **`deps-auto-merge`** (`.github/workflows/deps-auto-merge.yml`, runs 2nd and
-   16th at 09:00 UTC) squash-merges every green Dependabot PR into `deps`, then
+2. **`deps-auto-merge`** (`.github/workflows/deps-auto-merge.yml`, runs 2nd at 09:00 UTC) squash-merges every green Dependabot PR into `deps`, then
    runs the full test suite on the updated `deps` head.
 3. If tests pass, it opens a `deps → main` PR and merges it — which triggers
    the regular CI and live deployment as with any push to `main`.
@@ -304,8 +303,12 @@ month, 03:00 UTC):
 
 ### Notes
 
-- Security (CVE) update PRs always target `main` directly, so fixes are not
-  held back by the biweekly cadence.
+- Dependabot auto-triage rules open security PRs against `main` for high
+  and critical alerts when patches are available. Keep blanket security
+  updates disabled so these rules apply.
+- Python audits run on Mondays at 06:00 UTC and on pushes to main and PRs
+  targeting main or deps. Low and moderate findings are reported. High,
+  critical and unknown severities block CI, as do scanner failures.
 - Merging the `deps → main` PR deploys to the live instance automatically
   (existing `deploy-live` behavior).
 - **Required repository settings:**
