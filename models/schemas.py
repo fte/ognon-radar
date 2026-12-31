@@ -311,3 +311,21 @@ class WebhookDelivery(BaseModel):
     response_text: Optional[str] = Field(None, description="HTTP response text")
     error: Optional[str] = Field(None, description="Error message if failed")
     sent_at: str = Field(..., description="Timestamp when webhook was sent")
+
+
+class SeedStatus(BaseModel):
+    name: str
+    url: str
+    status: Literal["up", "down", "unknown"]
+    response_time_ms: Optional[int]
+    last_checked_at: Optional[datetime]
+    last_successful_crawl_at: Optional[datetime]
+    uptime_24h: Optional[float]
+
+
+class SeedStatusResponse(BaseModel):
+    total: int
+    up: int
+    down: int
+    unknown: int
+    sites: List[SeedStatus]

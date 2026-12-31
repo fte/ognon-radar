@@ -57,7 +57,15 @@ class Settings:
         self.default_max_pages: int = crawl_config.get('max_pages', 50)
         self.default_max_results: int = crawl_config.get('max_results', 10)
         self.default_timeout: int = crawl_config.get('timeout', 30)
-        self.seed_urls: List[str] = crawl_config.get('seed_urls', [])
+        # Older configs use plain URLs without a display name.
+        self.seed_urls: List[str] = []
+        self.seed_names: dict[str, str] = {}
+        for seed in crawl_config.get('seed_urls') or []:
+            if isinstance(seed, str):
+                self.seed_urls.append(seed)
+            else:
+                self.seed_urls.append(seed['url'])
+                self.seed_names[seed['url']] = seed['name']
         
         # Retry Configuration
         retry_config = config.get('retry', {})

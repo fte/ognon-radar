@@ -16,6 +16,7 @@ from bisect import bisect_right
 from config import settings
 from core.constants import BLACKLIST_PATHS, ONION_URL_REGEX
 from core.tor_client import TorClient
+from core.seeds import seed_manager
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,9 @@ def extract_onion_links(base_url: str, soup: BeautifulSoup) -> Set[str]:
 # effective_start_url() builds a search query URL automatically.
 # NOTE: hostnames here overlap with seed_urls in config.yaml by design —
 # config defines *which* seeds to use; this dict defines *how* to query them.
+_ONIONLAND_HOST = "3bbad7fauom4d6sgppalyqddsqbf5u5p56b5k5uk2zxsy3d6ey2jobad.onion"
 _SEARCH_ENGINES = {
+    _ONIONLAND_HOST: "/search?q=",  # OnionLand
     "juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion": "/search/?q=",      # Ahmia
     "xmh57jrknzkhv6y3ls3ubitzfqnkrwxhopf5aygthi7d6rplyvk3noyd.onion": "/cgi-bin/omega/omega?P=",  # Torch
     "tordexpmg4xy32rfp4ovnz7zq5ujoejwq2u26uxxtkscgo5u3losmeid.onion": "/search?q=",      # TorDex
@@ -212,7 +215,20 @@ def _parse_ddg_serp(soup: BeautifulSoup) -> List[Dict[str, str]]:
     return entries
 
 
+def _parse_onionland_serp(soup: BeautifulSoup) -> List[Dict[str, str]]:
+    """Keep external onion destinations in page order, skipping navigation."""
+    entries = []
+    for anchor in soup.find_all('a', href=True):
+        target = urljoin(f"http://{_ONIONLAND_HOST}/", anchor['href'].strip())
+        query = parse_qs(urlparse(target).query)
+        target = next((query[key][0] for key in _REDIRECT_PARAMS if key in query), target)
+        if is_valid_onion_url(target) and urlparse(target).hostname != _ONIONLAND_HOST:
+            entries.append({'url': target, 'title': anchor.get_text(strip=True) or target})
+    return entries
+
+
 _SERP_PARSERS: Dict[str, Callable[[BeautifulSoup], List[Dict[str, str]]]] = {
+    _ONIONLAND_HOST: _parse_onionland_serp,
     "juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion": _parse_ahmia_serp,
     "xmh57jrknzkhv6y3ls3ubitzfqnkrwxhopf5aygthi7d6rplyvk3noyd.onion": _parse_torch_serp,
     "tordexpmg4xy32rfp4ovnz7zq5ujoejwq2u26uxxtkscgo5u3losmeid.onion": _parse_tordex_serp,
@@ -675,6 +691,7 @@ class OnionCrawler:
             if scraped:
                 title, text, soup = scraped
                 crawled_urls.add(current_url)
+                seed_manager.record_crawl(current_url)
 
                 netloc = urlparse(current_url).netloc.lower()
                 serp_parser = _SERP_PARSERS.get(netloc)

@@ -4,7 +4,9 @@ Health check endpoint.
 from fastapi import APIRouter, Request
 from datetime import datetime, timezone
 
-from models.schemas import HealthResponse
+from config import settings
+from core.seeds import seed_manager
+from models.schemas import HealthResponse, SeedStatusResponse
 from core.tor_client import tor_client
 from core.rate_limiter import limiter
 
@@ -27,3 +29,9 @@ def health_check(request: Request) -> HealthResponse:
         tor_connected=tor_connected,
         timestamp=datetime.now(timezone.utc)
     )
+
+
+@router.get("/seeds/status", response_model=SeedStatusResponse)
+def seed_status():
+    """Public seed availability and successful crawl times from stored observations."""
+    return seed_manager.history.snapshot(settings.seed_refresh_interval)

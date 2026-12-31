@@ -30,6 +30,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
+  /api/v1/seeds/status:
+    get:
+      tags:
+      - health
+      summary: Seed Status
+      description: Public seed availability and successful crawl times from stored observations.
+      operationId: seed_status_api_v1_seeds_status_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeedStatusResponse'
   /api/v1/search:
     post:
       tags:
@@ -1377,6 +1391,80 @@ components:
       required:
       - start_url
       title: ScreenshotRequest
+    SeedStatus:
+      properties:
+        name:
+          type: string
+          title: Name
+        url:
+          type: string
+          title: Url
+        status:
+          type: string
+          enum:
+          - up
+          - down
+          - unknown
+          title: Status
+        response_time_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Response Time Ms
+        last_checked_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Checked At
+        last_successful_crawl_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Successful Crawl At
+        uptime_24h:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Uptime 24H
+      type: object
+      required:
+      - name
+      - url
+      - status
+      - response_time_ms
+      - last_checked_at
+      - last_successful_crawl_at
+      - uptime_24h
+      title: SeedStatus
+    SeedStatusResponse:
+      properties:
+        total:
+          type: integer
+          title: Total
+        up:
+          type: integer
+          title: Up
+        down:
+          type: integer
+          title: Down
+        unknown:
+          type: integer
+          title: Unknown
+        sites:
+          items:
+            $ref: '#/components/schemas/SeedStatus'
+          type: array
+          title: Sites
+      type: object
+      required:
+      - total
+      - up
+      - down
+      - unknown
+      - sites
+      title: SeedStatusResponse
     ValidationError:
       properties:
         loc:

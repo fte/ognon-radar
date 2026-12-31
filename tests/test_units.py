@@ -1491,3 +1491,22 @@ class TestSeedManager:
         sm.start()
         assert sm.get_seed() is None
         sm.stop()  # no-op, must not raise
+
+
+def test_onionland_only_returns_external_onion_destinations():
+    from bs4 import BeautifulSoup
+    from core.crawler import _ONIONLAND_HOST, _SERP_PARSERS
+
+    host = 'a' * 56 + '.onion'
+    soup = BeautifulSoup(f"""
+        <a href="/search?q=test">Navigation</a>
+        <a href="https://example.org">Web</a>
+        <a href="https://{host}.example.org">Gateway</a>
+        <a href="/go?url=https%3A%2F%2Fexample.org">Web redirect</a>
+        <a href="http://{host}/first">First</a>
+        <a href="/go?url=http%3A%2F%2F{host}%2Fsecond">Second</a>
+    """, 'html.parser')
+    entries = _SERP_PARSERS[_ONIONLAND_HOST](soup)
+    assert [entry['url'] for entry in entries] == [
+        f'http://{host}/first', f'http://{host}/second',
+    ]

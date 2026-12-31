@@ -173,6 +173,7 @@ async def root(request: Request):
             "job_permalink": "GET /api/v1/jobs/{job_id}/permalink",
             "job_export": "GET /api/v1/jobs/{job_id}/export?format=csv|xls",
             "health": "GET /api/v1/health",
+            "seed_status": "GET /api/v1/seeds/status",
             "capture": "POST /api/v1/capture",
             "capture_download": "GET /api/v1/captures/{job_id}/download",
             "screenshot": "POST /api/v1/screenshots",
