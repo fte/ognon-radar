@@ -62,6 +62,15 @@ GET /api/v1/health
 }
 ```
 
+### Seed status
+
+Public `GET /api/v1/seeds/status` reads stored observations without contacting Tor.
+Each configured site includes its name, URL, last check, response time in ms,
+and percentage of successful probes over the past 24 hours. Any HTTP response
+counts as up. Missing checks or checks older than two refresh intervals give
+`unknown`. A successful search crawl updates `last_successful_crawl_at` even
+when no matches are found. Timestamps are UTC and missing values are null.
+
 ### Search .onion Sites
 
 ```bash

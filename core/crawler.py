@@ -16,6 +16,7 @@ from bisect import bisect_right
 from config import settings
 from core.constants import BLACKLIST_PATHS, ONION_URL_REGEX
 from core.tor_client import TorClient
+from core.seeds import seed_manager
 
 logger = logging.getLogger(__name__)
 
@@ -690,6 +691,7 @@ class OnionCrawler:
             if scraped:
                 title, text, soup = scraped
                 crawled_urls.add(current_url)
+                seed_manager.record_crawl(current_url)
 
                 netloc = urlparse(current_url).netloc.lower()
                 serp_parser = _SERP_PARSERS.get(netloc)

@@ -556,3 +556,53 @@ def test_screenshot_error_stays_in_logs(tmp_path, caplog):
     conn.commit()
     assert manager.get_job(job_id)["error"] == "Screenshot failed."
     assert manager.list_jobs()[0][0]["error"] == "Screenshot failed."
+
+
+def test_public_seed_status(client, tmp_path, monkeypatch):
+    from bs4 import BeautifulSoup
+    from core.crawler import OnionCrawler
+    from core.seed_history import SeedHistory
+    from routes import health
+
+    monkeypatch.setattr(health.settings, "api_key", "required-for-private-routes")
+    first, second = [f"http://{letter * 56}.onion" for letter in "ab"]
+    path = tmp_path / "history.db"
+    names = {first: "First"}
+    history = SeedHistory(path, [first, second], names)
+    monkeypatch.setattr(health.seed_manager, "history", history)
+    endpoint = "/api/v1/seeds/status"
+    assert client.get(endpoint).json()["unknown"] == 2
+
+    now = time.time()
+    history.save_checks([(first, now - 2, False, 120), (first, now, True, 30),
+                         (second, now, False, 100)])
+    response = client.get(endpoint)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2 and data["up"] == data["down"] == 1
+    a, b = data["sites"]
+    assert a["name"] == "First" and a["uptime_24h"] == 50
+    assert a["response_time_ms"] == 30 and a["last_checked_at"]
+    assert b["name"] == second[7:] and b["status"] == "down"
+    assert a["last_successful_crawl_at"] is None
+
+    crawler = OnionCrawler(MagicMock())
+    page = ("title", "empty", BeautifulSoup("", "html.parser"))
+    monkeypatch.setattr(crawler, "scrape_page", MagicMock(side_effect=[None, page]))
+    crawler.crawl_and_search(second, "missing", 0, 1, 1, 1)
+    crawler.crawl_and_search(first + "/search?q=private", "missing", 0, 1, 1, 1)
+    monkeypatch.setattr(health.seed_manager, "history", SeedHistory(path, [first, second], names))
+    response = client.get(endpoint)
+    a, b = response.json()["sites"]
+    assert a["last_successful_crawl_at"] and b["last_successful_crawl_at"] is None
+    assert "private" not in response.text
+    with patch("core.seed_history.time.time", return_value=now + 1801):
+        assert history.snapshot(900)["unknown"] == 2
+
+
+def test_live_seeds_match_default():
+    default = _make_settings("config.yaml")
+    live = _make_settings("config.live.yaml")
+    assert live.seed_urls == default.seed_urls
+    assert live.seed_names == default.seed_names
+    assert "OnionLand" in live.seed_names.values()

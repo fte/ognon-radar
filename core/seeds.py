@@ -3,7 +3,9 @@ Simple seed URL health manager.
 Keep only responsive .onion seeds in rotation to avoid slow/failing starts.
 """
 import logging
+import sqlite3
 import threading
+from core.seed_history import SeedHistory
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional
@@ -16,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 class SeedManager:
     def __init__(self):
+        self.history = SeedHistory(settings.job_db_path, settings.seed_urls, settings.seed_names)
         self._lock = threading.RLock()
         self._healthy: List[str] = []
         self._all: List[str] = []
@@ -90,8 +93,7 @@ class SeedManager:
             if self._stop_event.wait(self._refresh_interval):
                 break
             try:
-                if time.time() - self._last_refresh >= self._refresh_ttl:
-                    self.refresh(force=False)
+                self.refresh(force=True)
             except Exception as e:
                 logger.debug(f"Seed refresh loop error: {e}")
 
@@ -108,6 +110,17 @@ class SeedManager:
         except Exception:
             return False
 
+    def _timed_check(self, url):
+        start = time.monotonic()
+        up = self._check(url)
+        return url, time.time(), up, round((time.monotonic() - start) * 1000)
+
+    def record_crawl(self, page):
+        try:
+            self.history.record_crawl(page)
+        except sqlite3.Error:
+            logger.warning("Could not save seed crawl date", exc_info=True)
+
     def refresh(self, force: bool = False) -> None:
         if not self._all:
             return
@@ -115,21 +128,29 @@ class SeedManager:
         if not force and now - self._last_refresh < self._refresh_ttl and self._healthy:
             return
 
+        checks = []
         alive: List[str] = []
         try:
             with ThreadPoolExecutor(max_workers=min(self._max_workers, len(self._all))) as ex:
-                futs = {ex.submit(self._check, u): u for u in self._all}
+                futs = {ex.submit(self._timed_check, u): u for u in self._all}
                 for fut in as_completed(futs, timeout=60):
                     u = futs.get(fut)
                     if not u:
                         continue
                     try:
-                        if fut.result():
+                        check = fut.result()
+                        checks.append(check)
+                        if check[2]:
                             alive.append(u)
                     except Exception:
                         continue
         except Exception as e:
             logger.debug(f"Seed refresh executor error: {e}")
+
+        try:
+            self.history.save_checks(checks)
+        except sqlite3.Error:
+            logger.warning("Could not save seed checks", exc_info=True)
 
         with self._lock:
             if alive:
